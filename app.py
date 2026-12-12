@@ -15,6 +15,17 @@ from datetime import datetime
 import numpy as np
 import streamlit as st
 
+
+def cloud_on():
+    """True when Supabase secrets are set (audio goes to a private cloud bucket, see storage.py)."""
+    try:
+        import storage
+        return storage.enabled()
+    except Exception:
+        return False
+
+
+
 try:                                  # Module 1: trained model (see m1_backend.py); missing -> demo mode
     import m1_backend
 except Exception as _e:
@@ -752,7 +763,7 @@ def page_home():
         <div class="row" style="gap:26px;margin-top:22px;font-size:14px;color:#B7C4DA;flex-wrap:wrap">
           <span class="row" style="gap:8px">{icon('globe', 16, '#5EEAD4')}English and Urdu</span>
           <span class="row" style="gap:8px">{icon('shield', 16, '#5EEAD4')}{"Trained voice detector" if N_VIS == 1 else NUM_WORD[N_VIS] + " modules, one report"}</span>
-          <span class="row" style="gap:8px">{icon('lock', 16, '#5EEAD4')}Audio deleted after use</span>
+          <span class="row" style="gap:8px">{icon('lock', 16, '#5EEAD4')}{'Audio saved in a private cloud bucket' if cloud_on() else 'Audio deleted after use'}</span>
         </div>""")
     with right:
         # radial waveform
@@ -869,7 +880,7 @@ def page_home():
     st.write("")
     i1, i2, i3 = st.columns(3, gap="medium")
     infos = [("globe", "English and Urdu", ("The voice detector works on both languages." if N_VIS == 1 else f"All {NUM_WORD[N_VIS].lower()} modules work on both languages.")),
-             ("lock", "Private by design", "Audio is used only for this analysis and is not stored."),
+             ("lock", "Private by design", ("Audio is saved in a private cloud bucket and analysed from its URL." if cloud_on() else "Audio is used only for this analysis and is not stored.")),
              ("shield", "Decision support", "Built for journalists and investigators. Reports are not legal evidence.")]
     for c, (ic, t, d) in zip((i1, i2, i3), infos):
         with c:
@@ -954,7 +965,7 @@ def page_upload():
         H(f"""<div class="card"><b class="dsp" style="font-size:17px">{"What is checked" if N_VIS == 1 else NUM_WORD[N_VIS] + " modules run together"}</b>{rows}</div>
               <div class="card" style="margin-top:16px;padding:18px 22px"><div class="row" style="gap:14px;align-items:flex-start">
               <span style="color:#5EEAD4;margin-top:2px">{icon('lock', 16)}</span>
-              <span style="font-size:13px;line-height:20px;color:#9FB0C9">Audio is used only for this analysis and is not stored: it is deleted when the session ends.</span></div></div>""")
+              <span style="font-size:13px;line-height:20px;color:#9FB0C9">{"Audio is saved in a private cloud bucket (Supabase) and the backend analyses it from its URL." if cloud_on() else "Audio is used only for this analysis and is not stored: it is deleted when the session ends."}</span></div></div>""")
         st.write("")
 
         def start():
@@ -1049,7 +1060,20 @@ def get_result():
     aid = st.session_state.get("audio_id", "sample")
     if st.session_state.get("result_for") != aid:
         name = st.session_state.get("audio_name", SAMPLE_NAME)
-        st.session_state.result = run_analysis(st.session_state.get("audio_bytes"), name)
+        data = st.session_state.get("audio_bytes")
+        cloud_note = ""
+        if data and cloud_on():
+            try:
+                import storage
+                ref = storage.upload(data, name)       # 1. save in the private bucket, get a signed URL
+                data = storage.fetch(ref["url"])       # 2. the backend reads the audio from that URL
+                cloud_note = f" Audio saved in the private cloud bucket ({ref['path']}); the analysis read it back from its URL."
+            except Exception as e:
+                cloud_note = f" Cloud storage was not used ({type(e).__name__}: {str(e)[:120]}); the uploaded file was analysed directly."
+        res = run_analysis(data, name)
+        if cloud_note:
+            res["note"] = (res.get("note") or "") + cloud_note
+        st.session_state.result = res
         st.session_state.result_for = aid
     return st.session_state.result
 
