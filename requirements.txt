@@ -1,0 +1,12 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+streamlit>=1.40
+numpy
+scipy
+soundfile
+av
+pandas
+scikit-learn
+matplotlib
+pyyaml
+torch
+torchaudio
