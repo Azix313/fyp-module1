@@ -1,18 +1,3 @@
-"""Module 1 adapter: connects the trained spoken-voice deepfake detector (src/fyp/infer.py, model ours_stage3_codec by default, ours_stage2_s2 via M1_MODEL)
-to the Streamlit app. Put this file next to app.py in the repo root (E:\\Module 1\\fyp_repo).
-
-What it does
-  decode_bytes()  any uploaded file (wav, flac, ogg, mp3, m4a ...) -> mono 16 kHz audio
-  analyze()       trained model -> score, verdict, per-segment risk, real saliency heat-map, waveform envelope
-  status()        (ok, message) so the app can say clearly if the model could not be loaded
-
-Decision rule (Step 31): threshold 0, scores within +-2 are "uncertain". The percentage shown in the app is
-100 * sigmoid(slope * score): slope 0.6912 (stage3_codec, Step 33) or 0.8068 (stage2_s2, Step 25), with the offset left out so that score 0 = 50 %
-(the model's own decision line) and the uncertain zone is about 20 % to 80 % (17 % to 83 % for stage2_s2).
-
-Model: env var M1_MODEL (default ours_stage3_codec; ours_stage2_s2 = the model without codec training).
-Checkpoint: env var M1_CKPT, else  <repo>\\..\\runs\\<model>\\best.pt.
-"""
 import os
 import sys
 import tempfile
@@ -26,17 +11,15 @@ sys.path.insert(0, str(ROOT / "src"))
 
 SR = 16000
 WIN = 4 * SR
-# Platt slope per model (no offset, so score 0 -> 50 %): Step 25 (stage2_s2) and Step 33 (stage3_codec)
 MODELS = {"ours_stage3_codec": 0.6912, "ours_stage2_s2": 0.8068}
-MODEL_NAME = os.environ.get("M1_MODEL", "ours_stage3_codec")   # Step 33 default: trained with real Opus/MP3/AAC
+MODEL_NAME = os.environ.get("M1_MODEL", "ours_stage3_codec")
 CALIB_SLOPE = MODELS.get(MODEL_NAME, 0.8068)
-UNCERTAIN = 2.0           # +-2 around threshold 0 (Step 31)
+UNCERTAIN = 2.0
 N_SEG = 14
-MAX_SECONDS = 60          # same cap as the demo engine (15 windows of 4 s)
+MAX_SECONDS = 60
 
 
 def risk_pct(score):
-    """model score (logit fake minus logit real) -> 0..100 'risk of an AI-made voice'"""
     return float(100.0 / (1.0 + np.exp(-CALIB_SLOPE * np.asarray(score, dtype=np.float64))))
 
 
@@ -48,7 +31,7 @@ def ckpt_path():
     cands = []
     if os.environ.get("M1_CKPT"):
         cands.append(Path(os.environ["M1_CKPT"]))
-    cands += [ROOT / "models" / MODEL_NAME / "best.pt",          # deploy folder (GitHub / Streamlit Cloud)
+    cands += [ROOT / "models" / MODEL_NAME / "best.pt",
               ROOT.parent / "runs" / MODEL_NAME / "best.pt",
               Path(r"E:\Module 1\runs") / MODEL_NAME / "best.pt"]
     for p in cands:
@@ -67,7 +50,6 @@ def get_detector():
 
 
 def status():
-    """(ok, message). Loads the model once; later calls are instant."""
     try:
         det = get_detector()
         return True, "model %s on %s" % (MODEL_NAME, det.device)
@@ -76,7 +58,6 @@ def status():
 
 
 def decode_bytes(data, filename=""):
-    """uploaded bytes -> (mono float32 at 16 kHz, 16000, duration in s) or None if unreadable"""
     from fyp.infer import to_mono16k
     suffix = Path(filename).suffix if filename else ""
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix or ".bin")
@@ -97,7 +78,6 @@ def decode_bytes(data, filename=""):
 
 
 def _envelope(x, n=80):
-    """80 waveform bars (0.08..1) like the demo engine"""
     win = 320
     nfr = max(len(x) // win, 2)
     fr = x[: nfr * win].reshape(nfr, win)
@@ -108,7 +88,6 @@ def _envelope(x, n=80):
 
 
 def _heat(sal, rows=16, cols=32):
-    """real saliency (80 mel bands x T frames, 0..1) -> rows x cols grid, low frequencies at the bottom"""
     g = np.asarray(sal, dtype=np.float64)
     g = g[: (g.shape[0] // rows) * rows].reshape(rows, -1, g.shape[1]).mean(axis=1)
     parts = np.array_split(np.arange(g.shape[1]), cols)
@@ -118,7 +97,6 @@ def _heat(sal, rows=16, cols=32):
 
 
 def _segment_scores(det, x, whole_score):
-    """N_SEG scores (model units): a 4 s window centred on each segment of the clip; short clips -> one value"""
     n = len(x)
     if n < WIN:
         return [float(whole_score)] * N_SEG
@@ -128,7 +106,6 @@ def _segment_scores(det, x, whole_score):
 
 
 def analyze(y, sr):
-    """audio (any rate) -> evidence dict for the app. Raises if the model cannot be loaded."""
     from fyp.infer import to_mono16k
     det = get_detector()
     x_full = to_mono16k(y, sr)

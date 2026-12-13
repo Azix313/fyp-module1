@@ -1,7 +1,3 @@
-"""Step 33: REAL codec augmentation (Opus / MP3 / AAC) with PyAV.
-Why: Step 33 test showed that Opus (the WhatsApp voice-note codec) moves the model score towards 'fake'
-by +3.7 to +5, and the old mu-law augmentation never contained a real Opus codec.
-Used at training time (random codec on part of each batch) and by the codec evaluation script."""
 import os
 import random
 import tempfile
@@ -12,13 +8,12 @@ from pathlib import Path
 import numpy as np
 
 SR = 16000
-# (name, ffmpeg codec, container, bit rates, internal sample rate, file extension, chunk size)
 CODECS = {
     "opus": ("libopus", "ogg", [8000, 12000, 16000, 24000, 32000], 48000, ".ogg", 960),
     "mp3": ("libmp3lame", "mp3", [32000, 48000, 64000, 128000], 44100, ".mp3", 1152),
     "aac": ("aac", "ipod", [32000, 48000, 96000], 44100, ".m4a", 1024),
 }
-WEIGHTS = {"opus": 0.5, "mp3": 0.25, "aac": 0.25}   # Opus is the codec we must fix, so it gets half
+WEIGHTS = {"opus": 0.5, "mp3": 0.25, "aac": 0.25}
 
 
 def _resample(x, a, b):
@@ -54,8 +49,7 @@ def _encode(path, x16, codec, fmt, bit_rate, rate, fs):
 
 
 def roundtrip(x16, kind, bit_rate, tmpdir):
-    """float32 mono 16 kHz clip -> encode with `kind` at `bit_rate` -> decode -> clip of the SAME length."""
-    from fyp.infer import to_mono16k   # same decoder the website uses
+    from fyp.infer import to_mono16k
     codec, fmt, _, rate, ext, fs = CODECS[kind]
     p = Path(tmpdir) / (f"c{os.getpid()}_{random.getrandbits(48):x}{ext}")
     try:
@@ -80,7 +74,6 @@ def pick(rng=random):
 
 
 def self_test():
-    """Run once before training: every codec must work, else stop with a clear message."""
     x = (np.random.randn(SR * 2) * 0.05).astype("float32")
     with tempfile.TemporaryDirectory() as d:
         for k, spec in CODECS.items():
@@ -89,8 +82,6 @@ def self_test():
 
 
 class CodecAug:
-    """Batch-wise real codec augmentation. __call__(x) takes a torch tensor (B, T) in [-1, 1] on any device,
-    returns the same shape; a random fraction p of the clips goes through a random codec/bit-rate."""
 
     def __init__(self, p=0.4, workers=4, seed=None):
         self.p = p
@@ -107,7 +98,6 @@ class CodecAug:
             return x, False
 
     def np_batch(self, x, p=None, kinds=None):
-        """x: (B, T) float32 numpy. Returns (new_x, n_changed). kinds: list of (kind, bitrate) to force."""
         p = self.p if p is None else p
         out = x.copy()
         jobs = []

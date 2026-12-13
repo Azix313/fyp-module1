@@ -1,33 +1,14 @@
-"""Inference + explanation for the backend / Streamlit UI (Module 1).
-
-    from fyp.infer import Detector
-    det = Detector("E:/Module 1/runs/ours_stage2/best.pt")
-    r = det.predict("clip.wav", explain=True)          # path, or (numpy_array, sample_rate)
-    r["label"], r["score"], r["windows"]               # 'spoof' / 'bonafide', raw score, one score per 4 s window
-    fig = explanation_figure(r)                        # matplotlib figure (log-mel + saliency)
-
-Score = logit(fake) - logit(real). score > threshold  ->  'spoof'. Default threshold 0 (the model's own decision).
-Three-way verdict (decided in Step 31): scores within +-2 of the threshold are "uncertain" (r["verdict"] = real / uncertain / fake).
-Input checks (Step 30): audio under 1 s -> verdict "too_short", almost silent audio -> "no_speech"; r["warnings"] lists clipping / short audio.
-On the test sets this gives 99.4 % accuracy on LA eval and 97.6 % on LUMS Urdu, but 1.6 % and 14.1 % of the clips are left uncertain;
-on real-world audio (In-The-Wild) the model is over-suspicious, so show r["note"] next to the score.
-Long clips are cut into consecutive 4 s windows (the length the model was trained on, up to max_windows); the clip score
-is the MEAN of the window scores. Short clips are repeated to 4 s, exactly as in training.
-The saliency map is the gradient of the score with respect to the log-mel input, smoothed: it shows where the
-model's decision is most sensitive. It explains the MODEL; it is not proof of where an artefact is.
-"""
 from pathlib import Path
 
 import numpy as np
 
 SR = 16000
 WIN = 4 * SR
-MIN_SECONDS = 1.0     # shorter audio is not judged (verdict "too_short")
-SILENCE_DB = -60.0    # quieter than this (RMS, dB re full scale) is not judged (verdict "no_speech")
+MIN_SECONDS = 1.0
+SILENCE_DB = -60.0
 
 
 def split_windows(x, max_windows=15):
-    """mono 16 kHz float array -> (n, 64000) windows. <4 s: repeat-padded. Last partial window (>=1 s) is repeat-padded too."""
     x = np.asarray(x, dtype=np.float32)
     if len(x) == 0:
         raise ValueError("empty audio")
@@ -42,7 +23,6 @@ def split_windows(x, max_windows=15):
 
 
 def _read_any(path):
-    """Same decoding as the cache script: soundfile first, PyAV (ffmpeg) as fallback. -> mono float32 at 16 kHz."""
     from fyp.audio import load_audio
     try:
         return load_audio(path, SR)
@@ -110,7 +90,6 @@ class Detector:
         return np.concatenate(out)
 
     def _saliency(self, win):
-        """-> (log-mel (80, T), saliency (80, T) in 0..1) for ONE 4 s window."""
         from fyp.m1 import spoof_score
         from scipy.ndimage import gaussian_filter
         torch = self.torch
@@ -118,7 +97,6 @@ class Detector:
         with torch.no_grad():
             mel = self.front(x)
         mel = mel.clone().requires_grad_(True)
-        # cuDNN refuses GRU backward in eval mode, so switch cuDNN off for this one call
         with torch.backends.cudnn.flags(enabled=False):
             score = spoof_score(self.model(mel))[0]
             score.backward()
@@ -132,7 +110,6 @@ class Detector:
         wins = split_windows(x, max_windows)
         s = self._scores(wins)
         score = float(np.mean(s))
-        # input checks (Step 30: a 0.3 s clip of REAL speech scored +3.96 = "fake", silence scored +1.37)
         dur = len(x) / SR
         rms_db = float(20 * np.log10(np.sqrt(np.mean(x.astype(np.float64) ** 2)) + 1e-9))
         clipped = float(np.mean(np.abs(x) >= 0.99))
@@ -156,7 +133,7 @@ class Detector:
             rms_db=rms_db,
             note=("Score close to the decision line: the model is not sure. Real-world, noisy or compressed audio is the "
                   "model's weakest area, so treat the result with care." if verdict == "uncertain"
-                  else "Real-world, noisy or compressed audio is the model's weakest area (about 14-18 % EER); studio-quality "
+                  else "Real-world, noisy or compressed audio is the model's weakest area (about 18 % EER on In-The-Wild); studio-quality "
                        "audio is much more reliable."),
             score=score,
             threshold=self.threshold,
@@ -166,14 +143,13 @@ class Detector:
             model=self.model_name,
         )
         if explain:
-            k = int(np.argmax(np.abs(s - self.threshold)))      # the window the model is most sure about
+            k = int(np.argmax(np.abs(s - self.threshold)))
             res["explained_window"] = k
             res["logmel"], res["saliency"] = self._saliency(wins[k])
         return res
 
 
 def explanation_figure(res):
-    """matplotlib Figure: log-mel, and the same log-mel with the saliency map over it. Needs predict(..., explain=True)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

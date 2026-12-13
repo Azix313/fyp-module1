@@ -1,14 +1,3 @@
-"""Cloud storage for uploaded audio (Supabase Storage, private bucket).
-
-Flow (sir's request): Streamlit upload -> save the file in the bucket -> make a signed URL ->
-the backend gets the audio FROM THAT URL, not from the raw bytes sent by the page.
-
-Secrets (Streamlit Cloud: app Settings -> Secrets; locally: environment variables). NEVER put them on GitHub:
-    SUPABASE_URL    = "https://<project-ref>.supabase.co"
-    SUPABASE_KEY    = "sb_secret_..."          (the Secret key, from Project Settings -> API Keys)
-    SUPABASE_BUCKET = "audio-uploads"          (optional, this is the default)
-If SUPABASE_URL or SUPABASE_KEY is missing, enabled() is False and the app works exactly as before.
-"""
 import os
 import re
 import time
@@ -50,7 +39,7 @@ def _headers(key, both):
 def _call(method, path, json=None, data=None, content_type=None, timeout=30):
     url, key, _ = config()
     last = None
-    for both in (False, True):          # new sb_secret_ keys need only `apikey`; old JWT keys need Authorization too
+    for both in (False, True):
         h = _headers(key, both)
         if content_type:
             h["Content-Type"] = content_type
@@ -69,7 +58,6 @@ def _safe_name(name):
 
 
 def upload(data: bytes, filename: str, expires=3600):
-    """-> dict(path, url): the object path in the bucket and a signed URL (valid `expires` seconds)."""
     _, _, bucket = config()
     path = "%s/%s_%s" % (time.strftime("%Y-%m-%d"), uuid.uuid4().hex[:10], _safe_name(filename))
     r = _call("POST", "/object/%s/%s" % (bucket, path), data=data, content_type="application/octet-stream")
@@ -84,7 +72,6 @@ def upload(data: bytes, filename: str, expires=3600):
 
 
 def fetch(url: str, timeout=60) -> bytes:
-    """Backend side: download the audio from the signed URL."""
     r = requests.get(url, timeout=timeout)
     if r.status_code >= 300:
         raise RuntimeError("download failed (%s)" % r.status_code)

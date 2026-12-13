@@ -1,9 +1,7 @@
-"""Speaker-disjoint splits. NEVER let a speaker appear in two splits."""
 import numpy as np
 import pandas as pd
 
 def speaker_disjoint_split(df, speaker_col="speaker", fracs=(0.6, 0.2, 0.2), seed=42):
-    """Adds a 'split' column (train/dev/test). Whole speakers go to one split only."""
     assert abs(sum(fracs) - 1) < 1e-6
     spk = np.array(sorted(df[speaker_col].astype(str).unique()))
     rng = np.random.RandomState(seed)
@@ -21,8 +19,6 @@ def speaker_disjoint_split(df, speaker_col="speaker", fracs=(0.6, 0.2, 0.2), see
     return out
 
 def leave_group_out_folds(df, group_col, n_folds=None, seed=42):
-    """Adds 'fold' column. n_folds=None -> one fold per group (leave-one-group-out).
-    IEMOCAP: group=session (5 folds). UrduSER/CREMA-D: group=actor."""
     groups = np.array(sorted(df[group_col].astype(str).unique()))
     rng = np.random.RandomState(seed)
     rng.shuffle(groups)

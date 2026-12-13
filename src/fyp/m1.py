@@ -1,7 +1,3 @@
-"""Module 1 shared code: front-end (log-mel), LCNN model, cached dataset, EER.
-Used by training, evaluation and (later) the predict() function of the backend.
-Trained from scratch -- no pretrained weights anywhere.
-"""
 from pathlib import Path
 
 import numpy as np
@@ -11,10 +7,7 @@ import torch.nn as nn
 import torchaudio
 
 
-# ----------------------------------------------------------------------------- front-end
 class LogMel(nn.Module):
-    """waveform (B, T) in [-1, 1]  ->  log-mel (B, 1, n_mels, frames).
-    Per-band mean over time is subtracted (standard CMN); nothing else is normalised."""
 
     def __init__(self, sr=16000, n_fft=512, hop=160, n_mels=80):
         super().__init__()
@@ -28,9 +21,7 @@ class LogMel(nn.Module):
         return m.unsqueeze(1)
 
 
-# ----------------------------------------------------------------------------- model
 class MFM(nn.Module):
-    """Max-Feature-Map: split channels in two halves and keep the element-wise max."""
 
     def forward(self, x):
         a, b = torch.chunk(x, 2, dim=1)
@@ -42,7 +33,6 @@ def _mfm_conv(cin, cout, k, pad):
 
 
 class LCNN(nn.Module):
-    """Light CNN (LCNN) baseline for anti-spoofing, written from scratch."""
 
     def __init__(self, n_classes=2):
         super().__init__()
@@ -57,7 +47,7 @@ class LCNN(nn.Module):
             _mfm_conv(32, 32, 1, 0), nn.BatchNorm2d(32),
             _mfm_conv(32, 32, 3, 1), nn.MaxPool2d(2, 2),
         )
-        self.fc1 = nn.Linear(64, 128)  # 32 channels: mean-pool + max-pool -> 64
+        self.fc1 = nn.Linear(64, 128)
         self.mfm = MFM()
         self.drop = nn.Dropout(0.5)
         self.fc2 = nn.Linear(64, n_classes)
@@ -70,7 +60,6 @@ class LCNN(nn.Module):
 
 
 class SEBlock(nn.Module):
-    """Squeeze-and-Excitation: re-weights channels using global context."""
 
     def __init__(self, c, r=8):
         super().__init__()
@@ -82,7 +71,6 @@ class SEBlock(nn.Module):
 
 
 class ResSE(nn.Module):
-    """Residual block (2 x conv3x3) + SE attention."""
 
     def __init__(self, cin, cout, stride=(1, 1), se=True):
         super().__init__()
@@ -102,12 +90,6 @@ class ResSE(nn.Module):
 
 
 class OurNet(nn.Module):
-    """OUR model: ResNet-SE spectro-temporal CNN -> BiGRU over time -> attention + max pooling.
-    CNN catches local spectral artefacts, the BiGRU models how they evolve over time.
-    Ablation switches (the default is the full model and its weights are unchanged):
-      se=False        no Squeeze-and-Excitation in the residual blocks
-      gru=False       the BiGRU is replaced by a per-frame linear layer (no modelling across time)
-      pool="mean"     plain mean pooling over time instead of attention + max pooling"""
 
     def __init__(self, n_classes=2, se=True, gru=True, pool="attmax"):
         super().__init__()
@@ -126,8 +108,8 @@ class OurNet(nn.Module):
         self.out = nn.Linear(256 if pool == "attmax" else 128, n_classes)
 
     def forward(self, x):
-        h = self.body(self.stem(x)).mean(dim=2).transpose(1, 2)  # (B, time, 128)
-        h = self.gru(h)[0] if hasattr(self, "gru") else self.proj(h)  # (B, time, 128)
+        h = self.body(self.stem(x)).mean(dim=2).transpose(1, 2)
+        h = self.gru(h)[0] if hasattr(self, "gru") else self.proj(h)
         if self.pool == "attmax":
             a = torch.softmax(self.att(h).squeeze(-1), dim=1)
             h = torch.cat([(h * a.unsqueeze(-1)).sum(dim=1), h.amax(dim=1)], dim=1)
@@ -150,14 +132,10 @@ def build_model(name="lcnn"):
 
 
 def spoof_score(logits):
-    """Higher = more likely FAKE."""
     return (logits[:, 1] - logits[:, 0]).float()
 
 
-# ----------------------------------------------------------------------------- data
 class CachedSet(torch.utils.data.Dataset):
-    """Reads <name>_wave.npy / <name>_meta.csv written by the cache scripts.
-    idx (optional) = only these rows of the cache (used for speaker-disjoint subsets)."""
 
     def __init__(self, name, cache_dir, idx=None):
         self.npy = str(Path(cache_dir) / f"{name}_wave.npy")
@@ -165,7 +143,7 @@ class CachedSet(torch.utils.data.Dataset):
         self.rows = np.arange(len(meta)) if idx is None else np.asarray(idx, dtype=np.int64)
         self.meta = meta.iloc[self.rows].reset_index(drop=True)
         self.y = self.meta["y"].to_numpy()
-        self.wave = None  # opened lazily inside each DataLoader worker
+        self.wave = None
 
     def __len__(self):
         return len(self.rows)
@@ -178,19 +156,15 @@ class CachedSet(torch.utils.data.Dataset):
 
 
 def open_set(name, cache_dir):
-    """name = a cache name (la_eval, itw, dfadd, ...) or lums_train / lums_dev / lums_test
-    (speaker-disjoint parts of the LUMS Urdu cache)."""
     if name in ("lums_train", "lums_dev", "lums_test"):
         from fyp.stage2 import lums_split
         return CachedSet("lums", cache_dir, idx=lums_split(cache_dir)[name.split("_")[1]])
     return CachedSet(name, cache_dir)
 
 
-# ----------------------------------------------------------------------------- metrics
 def compute_eer(y, score):
-    """Equal Error Rate in [0,1]. y: 1 = spoof, 0 = bonafide. score: higher = more spoof."""
     from sklearn.metrics import roc_curve
-    if len(np.unique(y)) < 2:  # only one class present -> EER is undefined
+    if len(np.unique(y)) < 2:
         return float("nan")
     fpr, tpr, _ = roc_curve(y, score)
     fnr = 1 - tpr

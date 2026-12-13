@@ -1,4 +1,3 @@
-"""Stage 2 helpers (no torch): speaker-disjoint split of the LUMS Urdu cache."""
 from pathlib import Path
 
 import numpy as np
@@ -6,7 +5,6 @@ import pandas as pd
 
 
 def lums_split(cache_dir, fracs=(0.6, 0.2, 0.2), seed=42):
-    """Row indices of lums_meta.csv for train / dev / test. Whole speakers go to ONE part only."""
     meta = pd.read_csv(Path(cache_dir) / "lums_meta.csv")
     spk = meta["speaker"].astype(str)
     uniq = np.array(sorted(spk.unique()))

@@ -1,9 +1,3 @@
-"""
-Multi-Layered Audio Deepfake Detection & Behavioral Intelligence Platform
-Streamlit frontend (prototype ka same-to-same version)
-
-Run:  streamlit run app.py
-"""
 import hashlib
 import io
 import os
@@ -17,7 +11,6 @@ import streamlit as st
 
 
 def cloud_on():
-    """True when Supabase secrets are set (audio goes to a private cloud bucket, see storage.py)."""
     try:
         import storage
         return storage.enabled()
@@ -25,8 +18,7 @@ def cloud_on():
         return False
 
 
-
-try:                                  # Module 1: trained model (see m1_backend.py); missing -> demo mode
+try:
     import m1_backend
 except Exception as _e:
     m1_backend = None
@@ -39,9 +31,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# ----------------------------------------------------------------------------
-# 1. DATA  (yahan baad mein apne real models ka output lagana hai)
-# ----------------------------------------------------------------------------
 SAMPLE_NAME = "voice_note_12_nov.wav"
 
 MODULES = [
@@ -62,29 +51,18 @@ RISK = {
 }
 
 
-# ----------------------------------------------------------------------------
-# AUDIO ENGINE (demo)
-# Ye trained model NAHI hai. Ye audio ke basic signal features (loudness, frequency
-# energy, achanak jumps) se demo scores banata hai, taake har recording ka result
-# aur text uski apni audio se aaye. Real models judne par sirf analyze_audio()
-# badalna hai; baaki (text banana, UI) same rahega.
-# ----------------------------------------------------------------------------
 MAX_ANALYSIS_SECONDS = 60
-REF_LIVE = [.85, .90, .88, .80, .72, .70, .62, .58, .43, .38, .30, .28, .20]  # typical live speech curve
+REF_LIVE = [.85, .90, .88, .80, .72, .70, .62, .58, .43, .38, .30, .28, .20]
 EMO_GROUPS = ["Calm / Neutral", "Positive", "Distressed", "Agitated"]
 TITLES = {m["key"]: m["title"] for m in MODULES}
 
-# Modules that are visible in the app. The others are built but hidden until their model is connected.
-# Add "replay" when Module 2 is connected, then "tamper", then "emotion". (Or set APP_MODULES=deepfake,replay.)
 ENABLED_MODULES = [k.strip() for k in os.environ.get("APP_MODULES", "deepfake").split(",") if k.strip()]
-APP_VISIBLE = [m for m in MODULES if m["key"] in ENABLED_MODULES] or MODULES[:1]   # shown in the analysis area
+APP_VISIBLE = [m for m in MODULES if m["key"] in ENABLED_MODULES] or MODULES[:1]
 VISIBLE = APP_VISIBLE
 N_VIS = len(VISIBLE)
 
 
 def set_scope(all_modules):
-    """Home page shows all four modules (the planned system); the analysis area (upload, analyzing,
-    result, module pages) shows only the modules that are connected."""
     global VISIBLE, N_VIS
     VISIBLE = MODULES if all_modules else APP_VISIBLE
     N_VIS = len(VISIBLE)
@@ -106,7 +84,6 @@ def slogan():
 
 
 def mod_cols(gap="medium"):
-    """Columns for the visible module cards, centred when there are fewer than four."""
     w = {1: [1, 1.3, 1], 2: [.5, 1, 1, .5], 3: [.5, 1, 1, 1, .5], 4: [1, 1, 1, 1]}[min(N_VIS, 4)]
     c = st.columns(w, gap=gap)
     return c if N_VIS == 4 else c[1:-1]
@@ -114,8 +91,7 @@ def mod_cols(gap="medium"):
 
 @st.cache_data(show_spinner=False, max_entries=6)
 def decode_audio(data: bytes, name: str = ""):
-    """Audio bytes -> (mono float32 samples, sample rate, poori duration). Na padh sakein to None."""
-    if m1_backend is not None:                     # trained-model decoder: also reads mp3 / m4a
+    if m1_backend is not None:
         try:
             dec = m1_backend.decode_bytes(data, name)
             if dec is not None:
@@ -155,29 +131,25 @@ def _lvl(x):
 
 
 def analyze_audio(y, sr):
-    """Audio se evidence nikalta hai. Silent/bahut chhoti audio par None."""
     y = y[: int(sr * MAX_ANALYSIS_SECONDS)].astype(np.float32)
     y = y - y.mean()
     if np.abs(y).max() < 1e-4:
         return None
     dur = len(y) / sr
 
-    # ---- 20 ms frames: loudness (dB)
     win = max(int(sr * 0.02), 8)
     nfr = len(y) // win
     fr = y[: nfr * win].reshape(nfr, win)
     rms = np.sqrt((fr ** 2).mean(axis=1))
     db = 20 * np.log10(rms + 1e-9)
     hi, lo = np.percentile(db, 95), np.percentile(db, 10)
-    mask = db > (hi - 30)                      # bolne wale frames
+    mask = db > (hi - 30)
     t = (np.arange(nfr) + .5) * win / sr
 
-    # ---- waveform envelope (80 bars)
     sm = np.convolve(rms, np.ones(3) / 3, mode="same")
     env = np.interp(np.linspace(0, nfr - 1, 80), np.arange(nfr), sm)
     env = np.clip(np.sqrt(env / (np.percentile(env, 98) + 1e-9)), .08, 1.0)
 
-    # ---- average spectrum of the louder frames
     N, hop = 1024, 512
     yy = y if len(y) >= N else np.pad(y, (0, N - len(y)))
     spf = np.lib.stride_tricks.sliding_window_view(yy, N)[::hop] * np.hanning(N).astype(np.float32)
@@ -192,7 +164,6 @@ def analyze_audio(y, sr):
         m = (f >= a) & (f < b)
         return float(mp[m].sum()) if m.any() else 0.0
 
-    # =============== Module 2: replay clues
     low_frac = bp(80, 300) / (bp(80, 4000) + 1e-12)
     low_score = float(np.clip((0.15 - low_frac) / 0.12, 0, 1))
     if sr >= 16000:
@@ -214,21 +185,19 @@ def analyze_audio(y, sr):
              ("Steady background noise under the voice", _lvl(noise_score))]
     clues.sort(key=lambda c: -c[1])
 
-    # =============== Module 3: sudden jumps inside speech
     jump = np.abs(np.diff(db))
     events = []
-    for i in np.where(jump > 18)[0]:           # sirf bada achanak step, jo awaz ke beech mein ho
+    for i in np.where(jump > 18)[0]:
         if i + 2 >= nfr:
             continue
         up = db[i + 1] > db[i]
         loud_side = max(db[i], db[i + 1]) > hi - 15
-        # baad mein bhi (ya pehle bhi) awaz floor se upar rahe -> pause/word-end nahi, beech ka step
         stays = (db[max(i - 2, 0):i + 1].min() if up else db[i + 1:i + 4].min()) > lo + 15
         if loud_side and stays:
             events.append((int(i), float(jump[i]), False))
     dig = db < -80
     i = 1
-    while i < nfr - 1:                          # digital silence beech mein, dono taraf bolna
+    while i < nfr - 1:
         if dig[i] and not dig[i - 1]:
             j = i
             while j < nfr and dig[j]:
@@ -261,7 +230,6 @@ def analyze_audio(y, sr):
     else:
         tamper_score = 5
 
-    # =============== Module 1: segment scores (too clean / too even = synthetic-looking)
     segs = []
     for idx in np.array_split(np.arange(nfr), 14):
         d_ = db[idx]
@@ -275,7 +243,6 @@ def analyze_audio(y, sr):
         segs.append(float(np.clip(.65 * clean + .35 * regular, .05, .95)))
     deepfake_score = int(round(100 * (0.7 * np.mean(segs) + 0.3 * np.max(segs))))
 
-    # =============== Module 4: tone groups (rough)
     cent = float((f * mp).sum() / (mp.sum() + 1e-12))
     sp_db = db[mask]
     std_db = float(sp_db.std()) if len(sp_db) > 5 else 6.0
@@ -292,7 +259,6 @@ def analyze_audio(y, sr):
 
 
 def sample_evidence():
-    """Jab file na ho ya padhi na jaye: prototype wale example numbers."""
     return dict(duration=12.4, env=(wave_heights(80, 3, 10, 40) / 40).tolist(),
                 segments=[.30, .42, .38, .20, .16, .33, .42, .35, .17, .19, .36, .43, .31, .14],
                 deepfake_score=12, replay_score=81,
@@ -315,7 +281,6 @@ def _times(regs):
 
 
 def build_result(F, filename, source, note):
-    """Evidence (F) se final result dict: scores, risk, verdict aur sab text."""
     dur = round(F["duration"], 1)
     sc = {"deepfake": F["deepfake_score"], "replay": F["replay_score"], "tamper": F["tamper_score"]}
     top_key = max(sc, key=sc.get)
@@ -339,7 +304,6 @@ def build_result(F, filename, source, note):
                    "weaker signs. Review its evidence before trusting this recording.")
     main_reason = f" It is the main reason for the {verdict} verdict."
 
-    # ---- Module 1
     segs = F["segments"]
     k, n = sum(s >= .5 for s in segs), len(segs)
     pk_t = round((int(np.argmax(segs)) + .5) / n * dur, 1)
@@ -357,7 +321,6 @@ def build_result(F, filename, source, note):
     if top_key == "deepfake" and vkey != "authentic":
         df["meaning"] += main_reason
 
-    # ---- Module 2
     r2 = risk_of(sc["replay"])
     strong = [c for c in F["clues"] if c[1] >= 2]
     lead = (strong[0][0] if strong else F["clues"][0][0]).lower()
@@ -370,7 +333,6 @@ def build_result(F, filename, source, note):
     if top_key == "replay" and vkey != "authentic":
         rp["meaning"] += main_reason
 
-    # ---- Module 3
     regs = F["regions"]
     r3 = risk_of(sc["tamper"])
     tp = dict(score=sc["tamper"], risk=r3, regions=regs,
@@ -381,7 +343,6 @@ def build_result(F, filename, source, note):
     if top_key == "tamper" and vkey != "authentic":
         tp["meaning"] += main_reason
 
-    # ---- Module 4
     groups = F["emotion"]
     top_g = max(groups, key=lambda g: g[1])
 
@@ -397,10 +358,8 @@ REAL_NOTE = ("Module 1 uses the trained model. Modules 2 to 4 are still demo sco
 
 
 def apply_module1(R, M):
-    """Put the trained Module 1 result into the result dict R. The verdict comes from Module 1 only while
-    Modules 2-4 are demo."""
     v = M["verdict"]
-    p = max(1, min(99, int(round(M["risk_pct"]))))   # never show 0% or 100%: no detector is that sure
+    p = max(1, min(99, int(round(M["risk_pct"]))))
     lo, hi = M["zone"]
     s = M["score"]
     segs = M["segments"]
@@ -412,7 +371,7 @@ def apply_module1(R, M):
     demo_shown = [k for k in ENABLED_MODULES if k != "deepfake"]
     base_note = REAL_NOTE if demo_shown else "Module 1 uses the trained model."
     R["note"] = base_note + (" " + M["note"] if M.get("note") else "")
-    for key in ("replay", "tamper"):               # the demo texts must not claim to be the reason for the verdict
+    for key in ("replay", "tamper"):
         R[key]["meaning"] = re.sub(r" It is the main reason for the .* verdict\.", "", R[key]["meaning"])
     if v in ("too_short", "no_speech"):
         R.update(vkey="unjudged", verdict="Cannot judge", confidence=None, triggered_by="Input check",
@@ -445,10 +404,6 @@ def apply_module1(R, M):
 
 
 def run_analysis(audio_bytes, filename):
-    """
-    Audio -> result dict (poora UI isi dict se chalta hai).
-    Module 1 = trained model (m1_backend). Modules 2-4 = demo scoring jab tak unke models nahi judte.
-    """
     dec = decode_audio(audio_bytes, filename) if audio_bytes else None
     F = analyze_audio(dec[0], dec[1]) if dec else None
     if dec and m1_backend is not None:
@@ -474,9 +429,6 @@ def run_analysis(audio_bytes, filename):
     return build_result(sample_evidence(), filename, "sample", note)
 
 
-# ----------------------------------------------------------------------------
-# 2. STYLE
-# ----------------------------------------------------------------------------
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Sora:wght@500;600;700&display=swap');
@@ -607,11 +559,7 @@ p{margin:0}
 st.markdown(CSS, unsafe_allow_html=True)
 
 
-# ----------------------------------------------------------------------------
-# 3. SMALL HELPERS
-# ----------------------------------------------------------------------------
 def H(html: str):
-    """Markdown ko HTML ko code-block na samajhne dene ke liye saari whitespace/newlines flatten karta hai."""
     st.markdown(re.sub(r"\s*\n\s*", " ", html).strip(), unsafe_allow_html=True)
 
 
@@ -651,7 +599,6 @@ def wave_heights(n, seed=3, lo=10, hi=38):
 
 
 def wave_bars(n=80, height=46, regions=(), total=12.4, hl="#FFB547", base="rgba(255,255,255,.22)", seed=3, gap=3, env=None):
-    """Waveform bars. env di ho (0..1 list) to asli audio ka waveform, warna seed wala design-waveform."""
     if env is not None:
         e = np.interp(np.linspace(0, len(env) - 1, n), np.arange(len(env)), env)
         hs = (8 + e * (height - 8)).astype(int)
@@ -676,7 +623,7 @@ def risk_chip(risk):
 
 
 def heatmap_svg(rows=16, cols=32, height=308, seed=7, radius_px=14, col_scores=None, heat=None):
-    if heat is not None:         # asli saliency map (trained model) -> rows x cols grid
+    if heat is not None:
         g = np.clip(np.asarray(heat, dtype=float), 0, 1)
         rows, cols = g.shape
     else:
@@ -689,7 +636,7 @@ def heatmap_svg(rows=16, cols=32, height=308, seed=7, radius_px=14, col_scores=N
             g = sum(k[a, b] * p[a:a + rows, b:b + cols] for a in range(3) for b in range(3))
         g = (g - g.min()) / (g.max() - g.min())
         g *= (1.25 - 0.85 * np.linspace(0, 1, rows))[:, None]
-        if col_scores is not None:   # demo: high score wali jagah roshan
+        if col_scores is not None:
             cs = np.interp(np.linspace(0, len(col_scores) - 1, cols), np.arange(len(col_scores)), col_scores)
             g = g * (0.25 + 1.6 * cs)[None, :]
         g = np.clip(g, 0, 1)
@@ -738,15 +685,11 @@ def logo_header(title=False, button=None):
                       use_container_width=True)
 
 
-# ----------------------------------------------------------------------------
-# 4. PAGES
-# ----------------------------------------------------------------------------
 def page_home():
     set_scope(True)
     logo_header(title=True, button=True)
     st.write("")
 
-    # ---------- hero ----------
     left, right = st.columns([1, 1], gap="large")
     with left:
         H(f"""
@@ -766,7 +709,6 @@ def page_home():
           <span class="row" style="gap:8px">{icon('lock', 16, '#5EEAD4')}{'Audio saved in a private cloud bucket' if cloud_on() else 'Audio deleted after use'}</span>
         </div>""")
     with right:
-        # radial waveform
         rng = np.random.default_rng(11)
         n, cx, cy, r0 = 120, 250, 250, 118
         lens = 14 + 56 * (0.5 + 0.5 * np.sin(np.arange(n) * 0.21)) * (0.35 + 0.65 * rng.random(n))
@@ -796,7 +738,6 @@ def page_home():
           {bottom_card}
         </div>""")
 
-    # ---------- four modules ----------
     H(f"""<div style="text-align:center;margin:70px 0 36px"><h2 style="font-size:40px;font-weight:700">{NUM_WORD[N_VIS]} module{"s" if N_VIS > 1 else ""}. One clear report.</h2>
          <p class="muted" style="font-size:17px;margin:14px auto 0;max-width:520px;line-height:26px">{"Every recording is checked by the trained model, and the report shows why." if N_VIS == 1 else "Every recording is examined by " + NUM_WORD[N_VIS].lower() + " modules at the same time, so a reviewer sees the whole picture."}</p></div>""")
 
@@ -825,7 +766,6 @@ def page_home():
                    <b class="dsp" style="font-size:16px;line-height:20px">{m['title']}</b></div>
                    <p class="muted" style="font-size:14px;margin-top:14px">{m['q']}</p>{extra}</div>""")
 
-    # ---------- how it works ----------
     H('<h2 style="font-size:36px;font-weight:700;margin:90px 0 26px">How it works</h2>')
     c1, c2, c3 = st.columns(3, gap="medium")
     steps = [
@@ -854,7 +794,6 @@ def page_home():
                    <b class="dsp" style="font-size:21px;display:block;margin-top:8px">{ttl}</b>
                    <p class="muted" style="font-size:15px;line-height:24px;margin-top:10px">{txt}</p></div></div>""")
 
-    # ---------- explained ----------
     st.write("")
     st.write("")
     a, b = st.columns([1, 1], gap="large")
@@ -875,7 +814,6 @@ def page_home():
               <div style="margin:22px 0 20px">{wave_bars(64, 70, regions=[(3.2, 3.9), (8.1, 8.6)] if is_on("tamper") else [], seed=4)}</div>
               <div class="row" style="gap:18px">{mini}</div></div>""")
 
-    # ---------- info cards ----------
     st.write("")
     st.write("")
     i1, i2, i3 = st.columns(3, gap="medium")
@@ -888,7 +826,6 @@ def page_home():
                    <b class="dsp" style="display:block;font-size:20px;margin:22px 0 10px">{t}</b>
                    <p class="muted" style="font-size:14px;line-height:21px">{d}</p></div>""")
 
-    # ---------- CTA ----------
     st.write("")
     st.write("")
     hs = wave_heights(90, 21, 20, 140)
@@ -907,9 +844,7 @@ def page_home():
             st.button("Analyze audio", type="primary", key="cta_btn", on_click=go, args=("upload",), use_container_width=True)
 
 
-# ---------------------------------------------------------------------------
 def audio_duration(uploaded):
-    """Upload ki hui file ki length (WAV/FLAC/OGG). Na padh sakein to None."""
     dec = decode_audio(uploaded.getvalue(), uploaded.name)
     return round(dec[2], 1) if dec else None
 
@@ -922,7 +857,6 @@ def page_upload():
     left, right = st.columns([1.55, 1], gap="large")
     with left:
         with st.container(key="drop"):
-            # orb
             rng = np.random.default_rng(5)
             lens = 8 + 40 * (0.3 + 0.7 * rng.random(90))
             ln = "".join(
@@ -938,7 +872,6 @@ def page_upload():
                   <p class="muted" style="font-size:14px;margin:10px 0 14px">Spoken audio in English or Urdu</p></div>""")
             up = st.file_uploader("Audio file", type=["wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wma", "webm", "amr", "mpeg", "mpga", "mp4"],
                                   label_visibility="collapsed", key="uploader")
-        # file row
         if up is not None:
             name, dur = up.name, audio_duration(up)
             dur_txt = f"{dur} s" if dur else "—"
@@ -969,7 +902,6 @@ def page_upload():
         st.write("")
 
         def start():
-            # Bina audio ke aage process nahi hoga
             f = st.session_state.get("uploader")
             if f is None:
                 st.session_state.need_audio = True
@@ -990,7 +922,6 @@ def page_upload():
                 H('<p class="muted" style="font-size:13px;margin-top:8px;text-align:center">Upload an audio file to enable analysis.</p>')
 
 
-# ---------------------------------------------------------------------------
 def page_analyzing():
     set_scope(False)
     name = st.session_state.get("audio_name", SAMPLE_NAME)
@@ -1047,7 +978,6 @@ def page_analyzing():
                 <span style="flex:1;font-size:15px;font-weight:500">Preprocessing</span>
                 <span class="chip" style="background:rgba(61,220,151,.14);color:#3DDC97">Done</span></div>{rows}</div>""")
 
-    # animation: ~6 second, phir apne aap Report page
     for p in range(0, 101, 4):
         draw(p)
         time.sleep(0.05)
@@ -1055,7 +985,6 @@ def page_analyzing():
     st.rerun()
 
 
-# ---------------------------------------------------------------------------
 def get_result():
     aid = st.session_state.get("audio_id", "sample")
     if st.session_state.get("result_for") != aid:
@@ -1065,8 +994,8 @@ def get_result():
         if data and cloud_on():
             try:
                 import storage
-                ref = storage.upload(data, name)       # 1. save in the private bucket, get a signed URL
-                data = storage.fetch(ref["url"])       # 2. the backend reads the audio from that URL
+                ref = storage.upload(data, name)
+                data = storage.fetch(ref["url"])
                 cloud_note = f" Audio saved in the private cloud bucket ({ref['path']}); the analysis read it back from its URL."
             except Exception as e:
                 cloud_note = f" Cloud storage was not used ({type(e).__name__}: {str(e)[:120]}); the uploaded file was analysed directly."
@@ -1079,7 +1008,6 @@ def get_result():
 
 
 VERDICT_STYLE = {
-    # color, card tint, card border, active index on scale, summary text color
     "authentic": ("#3DDC97", "rgba(61,220,151,.05)", "rgba(61,220,151,.35)", 0, "#BFE3D2"),
     "suspicious": ("#FFB547", "rgba(255,181,71,.05)", "rgba(255,181,71,.35)", 1, "#D4C9AE"),
     "manipulated": ("#FF5D6C", "rgba(255,93,108,.05)", "rgba(255,93,108,.35)", 2, "#E3C4C8"),
@@ -1104,7 +1032,6 @@ def page_result():
     bars = "".join(f'<div style="flex:1;height:10px;border-radius:5px;background:{f"rgb({rgb})" if i == active else f"rgba({rgb},.35)"}"></div>' for i, (_, rgb) in enumerate(SCALE))
     labs = "".join(f'<span style="{f"color:{col};font-weight:600" if i == active else ""}">{n}</span>' for i, (n, _) in enumerate(SCALE))
 
-    # --- verdict card
     circ = 2 * np.pi * 50
     conf = R["confidence"] or 0
     conf_txt = f"{R['confidence']}%" if R["confidence"] is not None else "\u2014"
@@ -1129,7 +1056,6 @@ def page_result():
         return
     real_mods = R.get("real_modules", [])
 
-    # --- evidence waveform (asli audio ka waveform)
     regs = [(a_, b_) for a_, b_, *_ in R["tamper"]["regions"]] if is_on("tamper") else []
     dur = R["duration"]
     rail = "".join(f'<div style="position:absolute;left:{a_ / dur * 100:.1f}%;width:{(b_ - a_) / dur * 100:.1f}%;height:5px;border-radius:3px;background:#FFB547"></div>' for a_, b_ in regs)
@@ -1139,7 +1065,6 @@ def page_result():
           {wave_bars(80, 46, regions=regs, total=dur, env=R['env'])}
           <div style="position:relative;height:5px;border-radius:3px;background:rgba(255,255,255,.06)">{rail}</div></div>""")
 
-    # --- three module cards
     st.write("")
     vis3 = [m for m in VISIBLE if m["n"] <= 3]
     cols = st.columns(len(vis3), gap="medium") if vis3 else []
@@ -1156,7 +1081,6 @@ def page_result():
                       <p style="font-size:14px;font-weight:600;color:#5EEAD4;margin-top:16px">View evidence →</p></div>""")
                 st.button(" ", key=f"open_{m['key']}", on_click=go, args=("module",), kwargs=dict(mod=m["n"] - 1))
 
-    # --- emotion strip (poori strip clickable)
     E = R["emotion"]
     if not is_on("emotion"):
         H('<p class="muted" style="font-size:12.5px;margin-top:16px">Decision support for reviewers. Reports are not legal evidence.</p>')
@@ -1171,7 +1095,6 @@ def page_result():
     H('<p class="muted" style="font-size:12.5px;margin-top:16px">Decision support for reviewers. Reports are not legal evidence.</p>')
 
 
-# ---------------------------------------------------------------------------
 def page_module():
     set_scope(False)
     R = get_result()
@@ -1201,7 +1124,7 @@ def page_module():
 
 def score_panel(label, score, risk, extra="", zone=None):
     col, _, _ = RISK[risk]
-    if zone:      # trained model: uncertain zone between two marks instead of one threshold
+    if zone:
         bar = (f'<div class="bar"><div style="width:{score}%;background:{col}"></div>'
                f'<i style="left:{zone[0]}%"></i><i style="left:{zone[1]}%"></i></div>')
         mid = f"Uncertain zone {zone[0]}% to {zone[1]}%"
@@ -1310,9 +1233,6 @@ def module_emotion(R):
              <p class="muted" style="font-size:15px;line-height:24px;margin-top:10px;color:#B7C4DA">Tone is a hint for the human reviewer. A calm voice does not prove a recording is real, and an angry voice does not prove it is fake. It does not change the authenticity score.</p></div>""")
 
 
-# ----------------------------------------------------------------------------
-# 5. ROUTER
-# ----------------------------------------------------------------------------
 if "page" not in st.session_state:
     st.session_state.page = "home"
 
